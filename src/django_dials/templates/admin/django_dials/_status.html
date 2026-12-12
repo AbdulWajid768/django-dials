@@ -3,6 +3,7 @@
 {% elif state.source == 'locked-env' %}<span class="dials-badge dials-badge-locked" title="Set by environment variable">Locked · env var</span>
 {% elif state.source == 'locked-settings' %}<span class="dials-badge dials-badge-locked" title="Set by DIALS_OVERRIDES">Locked · settings</span>
 {% elif state.source == 'test-override' %}<span class="dials-badge dials-badge-locked">Test override</span>
+{% elif state.source == 'unreadable' %}<span class="dials-badge dials-badge-warn" title="{{ state.error }}">Unreadable · default in use</span>
 {% else %}<span class="dials-badge">Default</span>{% endif %}
 {% if dial.encrypted %}<span class="dials-badge dials-badge-secure" title="Encrypted at rest">Encrypted</span>{% endif %}
 {% if dial.deprecated %}<span class="dials-badge dials-badge-warn">Deprecated</span>{% endif %}

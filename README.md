@@ -79,8 +79,9 @@ BillingDials.trial_days  # 30 in prod, typed as int
 dials.billing.currency  # 'usd'
 dials['billing.monthly_price']  # Decimal('9.99')
 
-dials.set('billing.trial_days', 21, user=request.user, reason='Holiday promo')
+dials.set('billing.trial_days', 21, user=request.user, reason='Holiday promo')  # True when it changed
 dials.reset('billing.trial_days')
+dials.describe('billing.trial_days')  # DialState: value, source, default, updated_by, updated_at, revision
 ```
 
 The admin lives under **Dials** in the Django admin.
@@ -93,7 +94,8 @@ From highest priority to lowest:
 2. **Locked** values: the environment variable `DIALS_<NAMESPACE>__<NAME>` (for example
    `DIALS_BILLING__TRIAL_DAYS=30`), then `DIALS_OVERRIDES`. The admin shows them as locked and refuses writes.
 3. A stored value for the current environment. Such rows are written when `DIALS_SCOPE_VALUES_BY_ENVIRONMENT = True`
-   or with `--environment`.
+   or with `--environment`. A write without an environment updates whichever row is in effect, so an
+   environment row never hides a global change.
 4. A stored global value.
 5. `env_defaults[DIALS_ENVIRONMENT]`.
 6. `default`.
@@ -107,6 +109,10 @@ From highest priority to lowest:
 - A write bumps the stamp in `transaction.on_commit`. The first process to notice reloads and puts the snapshot in
   the cache for the others.
 - If the database or cache is unavailable, the last known good values are kept.
+- A stored value the current code cannot read (a changed type, or a secret encrypted with a key that is no longer
+  configured) is logged, shown as *Unreadable* in the admin, and the default is used.
+- Inside a transaction that has written a dial, that thread reads its own change back from the database until the
+  transaction ends.
 - No queries run at import time, so the app also starts before `migrate` has run.
 
 ## Environments
@@ -115,7 +121,11 @@ From highest priority to lowest:
 trial_days = d.IntegerDial(14, env_defaults={'prod': 30, 'stage': 7})
 ```
 
-- **Separate database per environment (the common case):** set `DIALS_ENVIRONMENT` per deployment. Each database
+The environment name is read from the first of: `settings.DIALS_ENVIRONMENT`, `settings.ENVIRONMENT`, the
+`DIALS_ENVIRONMENT` environment variable, the `ENVIRONMENT` environment variable. Names are lower-cased, so a
+project that already has `ENVIRONMENT = 'prod'` needs no extra setting; `DIALS_ENVIRONMENT` is the explicit override.
+
+- **Separate database per environment (the common case):** each deployment names its environment and its database
   holds that environment's overrides.
 - **Shared database:** also set `DIALS_SCOPE_VALUES_BY_ENVIRONMENT = True`. Admin and CLI writes then apply only to
   the current environment, and a global row is the fallback.
@@ -145,10 +155,12 @@ trial_days = d.IntegerDial(14, env_defaults={'prod': 30, 'stage': 7})
 ## Encryption
 
 - `SecretDial()` and any dial declared with `encrypted=True` are stored as Fernet tokens, in the audit log too.
+- Values returned by reads are copies; mutating them does not change the cached value or the default.
 - Set `DIALS_ENCRYPTION_KEYS` to a list of keys. Generate one with
   `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
 - To rotate, put a new key first in the list, run `manage.py dials rotate-keys`, then drop the old key.
-- Without keys, a key is derived from `SECRET_KEY`, and a system check warns about it.
+- Without keys, a key is derived from `SECRET_KEY` (and from each entry of `SECRET_KEY_FALLBACKS`, so a routine
+  rotation keeps old values readable), and a system check warns about it.
 
 ## Testing
 
@@ -191,13 +203,14 @@ You can also add `django_dials.context_processors.dials_context` and use `{{ dia
 
 | Setting | Default | |
 |---|---|---|
-| `DIALS_ENVIRONMENT` | `''` | Current environment name |
+| `DIALS_ENVIRONMENT` | *(see Environments)* | Explicit environment name; otherwise `ENVIRONMENT` is used |
 | `DIALS_SCOPE_VALUES_BY_ENVIRONMENT` | `False` | Store writes per environment |
 | `DIALS_CACHE_ALIAS` | `'default'` | Shared cache for the version stamp and snapshot |
 | `DIALS_LOCAL_CACHE_TTL` | `1.0` | Seconds between version checks |
 | `DIALS_ENCRYPTION_KEYS` | `[]` | Fernet keys, newest first |
 | `DIALS_ENV_VAR_OVERRIDES` / `DIALS_ENV_VAR_PREFIX` | `True` / `'DIALS_'` | Lock values from environment variables |
 | `DIALS_OVERRIDES` | `{}` | Lock values from settings |
+| `DIALS_MAX_VALUE_BYTES` | `65536` | Largest serialized value accepted; the whole snapshot is cached, so keep values small |
 
 ## Development
 

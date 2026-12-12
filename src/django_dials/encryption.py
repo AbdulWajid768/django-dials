@@ -30,17 +30,18 @@ def _derive_key(secret: str) -> bytes:
 
 
 @lru_cache(maxsize=4)
-def _fernet(keys: tuple[str, ...], secret_key: str):
+def _fernet(keys: tuple[str, ...], secret_keys: tuple[str, ...]):
     try:
         from cryptography.fernet import Fernet, MultiFernet
     except ImportError as exc:
         raise DialsConfigurationError('Encrypted dials need `pip install django-dials[encryption]`.') from exc
-    raw_keys = [k.encode() if isinstance(k, str) else k for k in keys] or [_derive_key(secret_key)]
+    raw_keys = [k.encode() if isinstance(k, str) else k for k in keys] or [_derive_key(s) for s in secret_keys]
     return MultiFernet([Fernet(k) for k in raw_keys])
 
 
 def get_fernet():
-    return _fernet(tuple(dials_settings.ENCRYPTION_KEYS), settings.SECRET_KEY)
+    fallbacks = tuple(getattr(settings, 'SECRET_KEY_FALLBACKS', ()) or ())
+    return _fernet(tuple(dials_settings.ENCRYPTION_KEYS), (settings.SECRET_KEY, *fallbacks))
 
 
 def uses_derived_key() -> bool:

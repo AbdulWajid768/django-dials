@@ -11,7 +11,9 @@ from .registry import registry
 from .store import store
 
 
-def export_values(*, include_secrets: bool = False, environment: str | None = None) -> dict[str, Any]:
+def export_values(
+    *, include_secrets: bool = False, environment: str | None = None, namespaces: list[str] | None = None
+) -> dict[str, Any]:
     """Overridden (non-default) values as plain JSON. Secrets are skipped unless asked for."""
     env = dials_settings.ENVIRONMENT if environment is None else environment
     rows = DialValue.objects.filter(environment__in=['', env]).order_by('key', 'environment')
@@ -21,10 +23,16 @@ def export_values(*, include_secrets: bool = False, environment: str | None = No
         if not registry.has_dial(row.key):
             continue
         dial = registry.get_dial(row.key)
+        if namespaces is not None and dial.group._meta.namespace not in namespaces:
+            continue
         if dial.secret and not include_secrets:
             skipped.append(row.key)
             continue
-        value = store._decode(dial, row.value)
+        try:
+            value = store._decode(dial, row.value)
+        except Exception as exc:  # noqa: BLE001 - leave an unreadable row out rather than fail the whole export
+            skipped.append(f'{row.key} (unreadable: {exc})')
+            continue
         values[row.key] = None if value is None else dial.serialize(value)
     return {
         'format': 'django-dials',
@@ -52,5 +60,5 @@ def import_values(
         for k, v in known.items()
     }
     if not dry_run and cleaned:
-        store.set_many(cleaned, user=user, reason=reason, source='import', environment=environment, action='import')
+        store.set_many(cleaned, user=user, reason=reason, source='import', environment=environment, _action='import')
     return cleaned, unknown

@@ -11,12 +11,18 @@ from django.db import transaction
 from .store import DialState, store
 
 RESET_PREFIX = 'reset__'
+REVISION_PREFIX = 'rev__'
+STALE_MESSAGE = 'Changed by {who} since you opened this page; reload to see the current value.'
 KEEP_SECRET_HINT = 'Leave blank to keep the current value.'
+REASON_MAX_LENGTH = 2000
 
 
 class DialGroupForm(forms.Form):
     reason = forms.CharField(
-        label='Reason for change', required=False, widget=forms.Textarea(attrs={'rows': 2, 'class': 'dials-reason'})
+        label='Reason for change',
+        required=False,
+        max_length=REASON_MAX_LENGTH,
+        widget=forms.Textarea(attrs={'rows': 2, 'class': 'dials-reason'}),
     )
 
     def __init__(self, group, states: dict[str, DialState], *args: Any, can_change: bool = True, **kwargs: Any):
@@ -34,6 +40,9 @@ class DialGroupForm(forms.Form):
             if state.is_locked or not can_change:
                 field.disabled = True
             self.fields[name] = field
+            self.fields[REVISION_PREFIX + name] = forms.IntegerField(
+                required=False, initial=state.revision or 0, widget=forms.HiddenInput
+            )
             if state.is_modified and not state.is_locked:
                 self.fields[RESET_PREFIX + name] = forms.BooleanField(required=False, label='Reset to default')
         reason.required = group._meta.require_reason
@@ -42,7 +51,20 @@ class DialGroupForm(forms.Form):
     def dial_rows(self):
         for name, dial in self.group._meta.dials.items():
             reset = self[RESET_PREFIX + name] if RESET_PREFIX + name in self.fields else None
-            yield {'dial': dial, 'field': self[name], 'reset': reset, 'state': self.states[dial.key]}
+            yield {
+                'dial': dial,
+                'field': self[name],
+                'revision': self[REVISION_PREFIX + name],
+                'reset': reset,
+                'state': self.states[dial.key],
+            }
+
+    def _is_stale(self, name: str, state: DialState) -> bool:
+        seen = self.cleaned_data.get(REVISION_PREFIX + name)
+        if seen is None or seen == (state.revision or 0):
+            return False
+        self.add_error(name, STALE_MESSAGE.format(who=state.updated_by or 'someone else'))
+        return True
 
     def changes(self) -> tuple[dict[str, Any], list[str]]:
         """Return ({key: new_value} to set, [keys] to reset)."""
@@ -52,7 +74,8 @@ class DialGroupForm(forms.Form):
             if state.is_locked:
                 continue
             if self.cleaned_data.get(RESET_PREFIX + name):
-                to_reset.append(dial.key)
+                if not self._is_stale(name, state):
+                    to_reset.append(dial.key)
                 continue
             value = self.cleaned_data.get(name)
             if dial.secret and value in (None, ''):
@@ -62,7 +85,8 @@ class DialGroupForm(forms.Form):
             except ValidationError as exc:
                 self.add_error(name, exc)
                 continue
-            if value != state.value:
+            changed = state.source == 'unreadable' or not dial.form_equal(value, state.value)
+            if changed and not self._is_stale(name, state):
                 to_set[dial.key] = value
         return to_set, to_reset
 
@@ -74,10 +98,10 @@ class DialGroupForm(forms.Form):
         changed = []
         try:
             with transaction.atomic():
+                if to_reset:  # first, so cross-dial validation of the sets sees the defaults
+                    changed += store.reset_many(to_reset, user=user, reason=reason, source='admin')
                 if to_set:
                     changed += store.set_many(to_set, user=user, reason=reason, source='admin')
-                if to_reset:
-                    changed += store.reset_many(to_reset, user=user, reason=reason, source='admin')
         except ValidationError as exc:
             if hasattr(exc, 'error_dict'):
                 for key, errors in exc.error_dict.items():

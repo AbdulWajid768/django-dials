@@ -91,7 +91,8 @@ GrowthBook, Consul KV and Spring Cloud Config. Their common features:
   signed webhooks; per-key protection against deletion.
 
 ### Environments
-- ✅ `DIALS_ENVIRONMENT` (local, dev, stage, prod…) and `env_defaults={'prod': 30}` per dial.
+- ✅ Environment name picked up from `settings.ENVIRONMENT` or `$ENVIRONMENT` (with `DIALS_ENVIRONMENT` as the
+  explicit override) and `env_defaults={'prod': 30}` per dial.
 - ✅ Optional values per environment (`DIALS_SCOPE_VALUES_BY_ENVIRONMENT`) for deployments that share a database. A
   value scoped to an environment takes precedence over a global one.
 - ✅ **Locked overrides**: an environment variable (`DIALS_BILLING__TRIAL_DAYS=30`) or `DIALS_OVERRIDES` pins a value.
@@ -128,6 +129,16 @@ GrowthBook, Consul KV and Spring Cloud Config. Their common features:
 - ✅ Template tag `{% dial "site.banner" %}` and a `dials` context processor.
 - 🗓 A DRF/JSON API (read for the frontend, write for staff), a pytest plugin with fixtures, type stubs, and a
   stale-dial report.
+
+### Robustness
+- ✅ Unreadable stored values (type changed, key rotated away) fall back to the default with an error logged and an
+  *Unreadable* badge in the admin, instead of breaking every read.
+- ✅ A size cap on stored values (`DIALS_MAX_VALUE_BYTES`), since the whole snapshot lives in the cache.
+- ✅ Invalid locked values (bad env var) fail the system checks at startup, not on the first read.
+- ✅ Read-your-own-writes inside a transaction, tracked per thread and tied to that transaction's commit hook.
+- ✅ Stale admin forms are rejected (per-dial revision check) instead of reverting a colleague's change.
+- ✅ Reads return copies, so a caller cannot mutate the cached snapshot or a default.
+- ✅ Encrypted tokens are decrypted only for the dial they belong to and are masked even for removed dials.
 
 ### Scopes and targeting (later)
 - 🗓 Values per site, per tenant and per user through a pluggable scope resolver.

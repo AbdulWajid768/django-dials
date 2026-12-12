@@ -10,6 +10,7 @@ from django.db import DatabaseError
 from . import encryption
 from .conf import dials_settings
 from .registry import registry
+from .store import env_var_name, store
 
 LOCAL_ONLY_CACHES = ('django.core.cache.backends.locmem.LocMemCache', 'django.core.cache.backends.dummy.DummyCache')
 
@@ -33,6 +34,17 @@ def check_schema(app_configs=None, **kwargs):
     for override_key in dials_settings.OVERRIDES:
         if not registry.has_dial(override_key):
             errors.append(checks.Error(f'DIALS_OVERRIDES names unknown dial {override_key!r}.', id='dials.E002'))
+    for dial in registry.dials():
+        try:
+            store._get_locked(dial)
+        except ValidationError as exc:
+            errors.append(
+                checks.Error(
+                    f'Locked value of {dial.key} (from {env_var_name(dial)} or DIALS_OVERRIDES) is invalid: '
+                    f'{"; ".join(exc.messages)}',
+                    id='dials.E004',
+                )
+            )
     encrypted = [d.key for d in registry.dials() if d.encrypted]
     if encrypted and not encryption.is_available():
         errors.append(

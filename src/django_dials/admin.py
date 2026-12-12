@@ -16,6 +16,7 @@ from django.views.decorators.http import require_POST
 from . import encryption
 from .conf import dials_settings
 from .exceptions import UnknownDialError
+from .fields import SECRET_MASK
 from .forms import DialGroupForm
 from .models import DialChange, DialValue
 from .registry import registry
@@ -38,10 +39,12 @@ def can_change(request: HttpRequest, group) -> bool:
 def _display_stored(key: str, stored: Any) -> str:
     if stored is None:
         return '—'
+    if encryption.is_encrypted(stored):
+        return SECRET_MASK
     if not registry.has_dial(key):
         return json.dumps(stored)
     dial = registry.get_dial(key)
-    if dial.secret or encryption.is_encrypted(stored):
+    if dial.secret:
         return dial.display('x')
     try:
         return dial.display(dial.deserialize(stored))
@@ -97,7 +100,8 @@ class DialsAdmin(admin.ModelAdmin):
 
     def _base_context(self, request: HttpRequest, title: str, active: str = '') -> dict[str, Any]:
         keys = [d.key for d in registry.dials()]
-        modified = set(DialValue.objects.filter(key__in=keys).values_list('key', flat=True))
+        env = dials_settings.ENVIRONMENT
+        modified = set(DialValue.objects.filter(key__in=keys, environment__in=['', env]).values_list('key', flat=True))
         nav = []
         for group in registry.groups():
             if not can_view(request, group):
@@ -268,6 +272,7 @@ class DialsAdmin(admin.ModelAdmin):
             raise PermissionDenied
         from .transfer import export_values
 
-        response = JsonResponse(export_values(), json_dumps_params={'indent': 2})
+        namespaces = [g._meta.namespace for g in registry.groups() if can_view(request, g)]
+        response = JsonResponse(export_values(namespaces=namespaces), json_dumps_params={'indent': 2})
         response['Content-Disposition'] = 'attachment; filename="dials.json"'
         return response

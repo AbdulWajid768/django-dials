@@ -13,6 +13,8 @@ if TYPE_CHECKING:
     from .groups import DialGroup
 
 NAMESPACE_RE = re.compile(r'^[a-z][a-z0-9_]*$')
+# Taken by the admin's own routes.
+RESERVED_NAMESPACES = frozenset({'history', 'export'})
 
 
 class Registry:
@@ -22,8 +24,11 @@ class Registry:
 
     def register(self, group: type[DialGroup]) -> None:
         namespace = group._meta.namespace
-        if not NAMESPACE_RE.match(namespace):
-            raise DialsConfigurationError(f'Dial namespace {namespace!r} must match {NAMESPACE_RE.pattern}.')
+        if not NAMESPACE_RE.match(namespace) or namespace in RESERVED_NAMESPACES:
+            raise DialsConfigurationError(
+                f'Dial namespace {namespace!r} must match {NAMESPACE_RE.pattern} and not be one of '
+                f'{sorted(RESERVED_NAMESPACES)}.'
+            )
         existing = self._groups.get(namespace)
         if existing is not None:
             if f'{existing.__module__}.{existing.__qualname__}' == f'{group.__module__}.{group.__qualname__}':

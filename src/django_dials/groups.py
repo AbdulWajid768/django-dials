@@ -8,11 +8,14 @@ from typing import Any, ClassVar
 
 from django.utils.text import capfirst
 
+from .exceptions import DialsConfigurationError
 from .fields import Dial
 from .registry import registry
 
 _CAMEL_RE = re.compile(r'(?<!^)(?=[A-Z])')
 _SUFFIXES = ('Dials', 'Settings', 'Config', 'Group')
+# Form field names and DialGroup classmethods a dial may not shadow.
+RESERVED_DIAL_NAMES = frozenset({'reason', 'clean', 'dial', 'as_dict', 'Meta'})
 
 
 class GroupOptions:
@@ -58,18 +61,22 @@ class DialGroupMeta(type):
             base_meta = base.__dict__.get('_meta')
             if base_meta is not None:
                 inherited.update(base_meta.dials)
-        own = sorted(
-            ((k, v) for k, v in attrs.items() if isinstance(v, Dial)),
-            key=lambda kv: kv[1].creation_counter,
+        own = dict(
+            sorted(
+                ((k, v) for k, v in attrs.items() if isinstance(v, Dial)),
+                key=lambda kv: kv[1].creation_counter,
+            )
         )
-        for attr, dial in list(inherited.items()) + own:
-            if attr in options.dials:
-                continue
-            bound = dial if attr in attrs else copy.deepcopy(dial)
+        for attr in list(inherited) + [k for k in own if k not in inherited]:
+            if attr in RESERVED_DIAL_NAMES or attr.startswith('_'):
+                raise DialsConfigurationError(f'{name}.{attr}: dial names cannot be {attr!r}.')
+            if attr in own:
+                bound = own[attr]  # an overriding declaration replaces the inherited dial
+            else:
+                bound = copy.deepcopy(inherited[attr])
+                type.__setattr__(cls, attr, bound)
             bound.name = attr
             bound.group = None if options.abstract else cls
-            if bound is not dial:
-                type.__setattr__(cls, attr, bound)
             options.dials[attr] = bound
 
         if not options.abstract:

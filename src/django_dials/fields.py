@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import decimal
 import json
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, overload
@@ -63,7 +65,7 @@ class Dial(Generic[T]):
         self.default = None if default is NOT_PROVIDED else default
         self.label = label
         self.help_text = help_text
-        self.env_defaults = dict(env_defaults or {})
+        self.env_defaults = {str(k).strip().lower(): v for k, v in (env_defaults or {}).items()}
         self.validators = list(validators)
         self.choices = _normalise_choices(choices)
         self.nullable = nullable
@@ -118,7 +120,11 @@ class Dial(Generic[T]):
 
             environment = dials_settings.ENVIRONMENT
         value = self.env_defaults.get(environment, self.default) if environment else self.default
-        return value() if callable(value) else value
+        return value() if callable(value) else copy_value(value)
+
+    def form_equal(self, a: T, b: T) -> bool:
+        """Whether a submitted form value means the same as the stored one (so an untouched form writes nothing)."""
+        return a == b
 
     # -- conversion hooks ------------------------------------------------------------------------------------------
 
@@ -216,6 +222,11 @@ class Dial(Generic[T]):
         }
 
 
+def copy_value(value: Any) -> Any:
+    """Containers are copied so a caller mutating a value cannot change the default or the cached snapshot."""
+    return copy.deepcopy(value) if isinstance(value, list | dict | set) else value
+
+
 def _normalise_choices(choices: Any) -> list[tuple[Any, str]] | None:
     if choices is None:
         return None
@@ -235,6 +246,8 @@ class BooleanDial(Dial[bool]):
     form_class = forms.BooleanField
 
     def formfield(self, **overrides: Any) -> forms.Field:
+        if self.nullable:
+            self.form_class = forms.NullBooleanField
         field = super().formfield(**overrides)
         field.required = False
         return field
@@ -294,9 +307,12 @@ class FloatDial(_NumberDial[float]):
 
     def to_python(self, value: Any) -> float:
         try:
-            return float(value)
+            number = float(value)
         except (TypeError, ValueError):
             raise ValidationError(f'{value!r} is not a number.', code='invalid') from None
+        if not math.isfinite(number):
+            raise ValidationError('NaN and infinity are not allowed.', code='invalid')
+        return number
 
 
 class DecimalDial(_NumberDial[decimal.Decimal]):
@@ -323,9 +339,12 @@ class DecimalDial(_NumberDial[decimal.Decimal]):
         if isinstance(value, float):
             value = repr(value)
         try:
-            return decimal.Decimal(str(value).strip())
+            number = decimal.Decimal(str(value).strip())
         except (decimal.InvalidOperation, TypeError, ValueError):
             raise ValidationError(f'{value!r} is not a decimal.', code='invalid') from None
+        if not number.is_finite():
+            raise ValidationError('NaN and infinity are not allowed.', code='invalid')
+        return number
 
     def serialize(self, value: decimal.Decimal) -> str:
         return str(value)
@@ -363,13 +382,13 @@ class StringDial(Dial[str]):
 
     def formfield(self, **overrides: Any) -> forms.Field:
         field = super().formfield(**overrides)
-        if not self.nullable and isinstance(field, forms.CharField):
+        if isinstance(field, forms.CharField):
             field.required = False  # an empty string is a valid value
-            field.empty_value = ''
+            field.empty_value = None if self.nullable else ''
         return field
 
     def to_python(self, value: Any) -> str:
-        text = force_str(value)
+        text = force_str(value).replace('\r\n', '\n')
         return text.strip() if self.strip else text
 
     def validate(self, value: str) -> None:
@@ -455,6 +474,12 @@ class MultipleChoiceDial(Dial[list]):
         field.dial = self  # type: ignore[attr-defined]
         return field
 
+    def to_form_initial(self, value: list) -> Any:
+        return list(value or [])
+
+    def form_equal(self, a: list, b: list) -> bool:
+        return (a or []) == (b or []) if self.nullable else a == b
+
     def _coerce_one(self, value: Any) -> Any:
         for choice, _ in self.choices or ():
             if value == choice or force_str(value) == force_str(choice):
@@ -463,7 +488,9 @@ class MultipleChoiceDial(Dial[list]):
 
     def to_python(self, value: Any) -> list:
         if isinstance(value, str):
-            value = json.loads(value) if value.strip().startswith('[') else [v.strip() for v in value.split(',') if v]
+            value = _parse_list_text(value, split_on=',')
+        if not isinstance(value, list | tuple | set):
+            raise ValidationError(f'{value!r} is not a list.', code='invalid')
         return [self._coerce_one(v) for v in value]
 
     def display(self, value: list) -> str:
@@ -496,7 +523,7 @@ class DateDial(Dial[dt.date]):
 class DateTimeDial(Dial[dt.datetime]):
     type_name = 'datetime'
     form_class = forms.DateTimeField
-    widget = forms.DateTimeInput(attrs={'type': 'datetime-local', 'step': '1'})
+    widget = forms.DateTimeInput(attrs={'type': 'datetime-local', 'step': 'any'})
 
     def to_python(self, value: Any) -> dt.datetime:
         if not isinstance(value, dt.datetime):
@@ -505,7 +532,7 @@ class DateTimeDial(Dial[dt.datetime]):
                 raise ValidationError(f'{value!r} is not an ISO-8601 datetime.', code='invalid')
             value = parsed
         if timezone.is_naive(value) and _use_tz():
-            value = timezone.make_aware(value)
+            value = timezone.make_aware(value, timezone.get_default_timezone())
         return value
 
     def serialize(self, value: dt.datetime) -> str:
@@ -514,7 +541,15 @@ class DateTimeDial(Dial[dt.datetime]):
     def to_form_initial(self, value: dt.datetime) -> Any:
         if not value:
             return value
-        return (timezone.localtime(value) if timezone.is_aware(value) else value).strftime('%Y-%m-%dT%H:%M:%S')
+        local = timezone.localtime(value) if timezone.is_aware(value) else value
+        return local.isoformat(timespec='milliseconds' if local.microsecond else 'seconds')
+
+    def form_equal(self, a: dt.datetime, b: dt.datetime) -> bool:
+        if a is None or b is None:
+            return a is b
+        return a.replace(microsecond=a.microsecond // 1000 * 1000) == b.replace(
+            microsecond=b.microsecond // 1000 * 1000
+        )
 
 
 class TimeDial(Dial[dt.time]):
@@ -552,11 +587,18 @@ class DurationDial(Dial[dt.timedelta]):
         return duration_iso_string(value)
 
 
+class _JSONFormField(forms.JSONField):
+    empty_values = [None, '']  # {} and [] are real values, not "empty"
+
+
 class JSONDial(Dial[Any]):
-    """Arbitrary JSON. ``schema`` may be a callable validator or a JSON Schema dict (needs ``jsonschema``)."""
+    """Arbitrary JSON. ``schema`` may be a callable validator or a JSON Schema dict (needs ``jsonschema``).
+
+    A ``str`` passed to ``dials.set`` is stored as a JSON string; text sources (CLI, env vars) are parsed.
+    """
 
     type_name = 'json'
-    form_class = forms.JSONField
+    form_class = _JSONFormField
     widget = forms.Textarea(attrs={'rows': 8, 'class': 'dials-code'})
 
     def __init__(
@@ -571,18 +613,18 @@ class JSONDial(Dial[Any]):
         if schema is not None:
             self.validators.append(_schema_validator(schema))
 
-    def to_python(self, value: Any) -> Any:
-        if isinstance(value, str):
-            try:
-                return json.loads(value)
-            except json.JSONDecodeError as exc:
-                raise ValidationError(f'Invalid JSON: {exc}', code='invalid') from None
-        return value
+    def parse_string(self, raw: str) -> Any:
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValidationError(f'Invalid JSON: {exc}', code='invalid') from None
 
-    def get_default(self, environment: str | None = None) -> Any:
-        import copy
+    def validate(self, value: Any) -> None:
+        super().validate(value)
+        from .encryption import is_encrypted
 
-        return copy.deepcopy(super().get_default(environment))
+        if is_encrypted(value):
+            raise ValidationError('This value has the shape of an encrypted token and cannot be stored.')
 
     def display(self, value: Any) -> str:
         return '—' if value is None else json.dumps(value, ensure_ascii=False)
@@ -614,12 +656,9 @@ class ListDial(Dial[list]):
         return field
 
     def to_python(self, value: Any) -> list:
-        if isinstance(value, str):
-            text = value.strip()
-            items: Iterable[Any] = json.loads(text) if text.startswith('[') else [ln for ln in text.splitlines()]
-            items = [i for i in items if not (isinstance(i, str) and not i.strip())]
-        else:
-            items = value
+        items = _parse_list_text(value, split_on='\n') if isinstance(value, str) else value
+        if not isinstance(items, list | tuple | set):
+            raise ValidationError(f'{value!r} is not a list.', code='invalid')
         return [self.item.clean(i) for i in items]
 
     def validate(self, value: list) -> None:
@@ -635,16 +674,26 @@ class ListDial(Dial[list]):
         return [self.item.serialize(v) for v in value]
 
     def deserialize(self, stored: Any) -> list:
+        if not isinstance(stored, list):
+            raise ValidationError(f'Stored value {stored!r} is not a list.', code='invalid')
         return [self.item.deserialize(v) for v in stored]
 
     def to_form_initial(self, value: list) -> str:
         return '\n'.join(force_str(self.item.serialize(v)) for v in value or [])
 
-    def get_default(self, environment: str | None = None) -> list:
-        return list(super().get_default(environment) or [])
-
     def display(self, value: list) -> str:
         return ', '.join(self.item.display(v) for v in value or []) or '—'
+
+
+def _parse_list_text(text: str, *, split_on: str) -> Any:
+    """A JSON array when the text looks like one, else one item per ``split_on``; blank items are dropped."""
+    text = text.strip()
+    if text.startswith('['):
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValidationError(f'Invalid JSON list: {exc}', code='invalid') from None
+    return [item.strip() for item in text.split(split_on) if item.strip()]
 
 
 def _skip_empty(validator: Callable[[Any], None]) -> Callable[[Any], None]:

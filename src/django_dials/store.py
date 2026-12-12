@@ -8,6 +8,7 @@ Writes: one transaction per batch, an audit row per change, and a version bump o
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -22,12 +23,13 @@ from typing import Any
 
 from django.core.cache import caches
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, connection, connections, transaction
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import DatabaseError, IntegrityError, connection, connections, transaction
 
 from . import encryption
 from .conf import dials_settings
-from .exceptions import DialLockedError
-from .fields import Dial
+from .exceptions import DialLockedError, DialsDecryptionError
+from .fields import Dial, copy_value
 from .registry import registry
 from .signals import dial_changed
 
@@ -35,6 +37,7 @@ logger = logging.getLogger('django_dials')
 
 SNAPSHOT_TIMEOUT = 24 * 60 * 60
 _MISSING = object()
+UNREADABLE_ERRORS = (ValidationError, DialsDecryptionError, TypeError, ValueError)
 
 
 @dataclass(frozen=True)
@@ -43,9 +46,10 @@ class DialState:
 
     dial: Dial
     value: Any
-    source: str  # 'test-override' | 'locked-env' | 'locked-settings' | 'database' | 'env-default' | 'default'
+    source: str  # test-override | locked-env | locked-settings | database | env-default | default | unreadable
     default: Any
     environment: str
+    error: str = ''
     stored_environment: str | None = None
     updated_at: datetime | None = None
     updated_by: str = ''
@@ -57,7 +61,7 @@ class DialState:
 
     @property
     def is_modified(self) -> bool:
-        return self.source == 'database'
+        return self.source in ('database', 'unreadable')
 
 
 @dataclass
@@ -74,8 +78,9 @@ class DialStore:
         self._checked_at = 0.0
         self._locked: dict[str, Any] = {}
         self._test_overrides: list[dict[str, Any]] = []
-        # True between a write and its commit: reads then bypass every cache so the writer sees its own change.
-        self._uncommitted = False
+        # Per thread: between a write and the end of its transaction, reads come from the thread's own view
+        # (``hook`` is that transaction's on_commit callback, ``snapshot`` the memoised view).
+        self._local = threading.local()
 
     # -- cache keys ------------------------------------------------------------------------------------------------
 
@@ -95,32 +100,29 @@ class DialStore:
         dial = registry.get_dial(key)
         for layer in reversed(self._test_overrides):
             if key in layer:
-                return layer[key]
+                return copy_value(layer[key])
         locked = self._get_locked(dial)
         if locked is not _MISSING:
-            return locked
-        if self._uncommitted:
-            stored = self._run_db(lambda: self._query_db(key))
-            if stored is not None:
-                return self._decode(dial, stored[key]) if key in stored else dial.get_default()
-        state = self._ensure_fresh()
+            return copy_value(locked)
+        state = self._uncommitted_snapshot() or self._ensure_fresh()
         cached = state.values.get(key, _MISSING)
-        if cached is not _MISSING:
-            return cached
-        value = self._decode(dial, state.stored[key]) if key in state.stored else dial.get_default()
-        state.values[key] = value
-        return value
+        if cached is _MISSING:
+            cached = self._decode_or_default(dial, state.stored[key]) if key in state.stored else dial.get_default()
+            state.values[key] = cached
+        return copy_value(cached)
 
     def get_many(self, keys: Iterable[str]) -> dict[str, Any]:
         return {key: self.get(key) for key in keys}
 
-    def describe(self, key: str, rows: Mapping[tuple[str, str], Any] | None = None) -> DialState:
+    def describe(
+        self, key: str, rows: Mapping[tuple[str, str], Any] | None = None, environment: str | None = None
+    ) -> DialState:
         """Full state of a dial, read from the database (not the cache) so the admin is never stale."""
         from .models import DialValue
 
         dial = registry.get_dial(key)
-        env = dials_settings.ENVIRONMENT
-        default = dial.get_default()
+        env = dials_settings.ENVIRONMENT if environment is None else environment
+        default = dial.get_default(env)
         base = {'dial': dial, 'default': default, 'environment': env}
         for layer in reversed(self._test_overrides):
             if key in layer:
@@ -131,11 +133,16 @@ class DialStore:
             return DialState(value=locked, source=source, **base)
         if rows is None:
             rows = {(r.key, r.environment): r for r in DialValue.objects.filter(key=key, environment__in=['', env])}
-        row = rows.get((key, env)) if env else None
-        row = row or rows.get((key, ''))
+        row = _effective_row(rows, key, env)
         if row is not None:
+            try:
+                value = self._decode(dial, row.value)
+            except UNREADABLE_ERRORS as exc:
+                return DialState(
+                    value=default, source='unreadable', error=str(exc), stored_environment=row.environment, **base
+                )
             return DialState(
-                value=self._decode(dial, row.value),
+                value=value,
                 source='database',
                 stored_environment=row.environment,
                 updated_at=row.updated_at,
@@ -146,21 +153,42 @@ class DialStore:
         source = 'env-default' if env and env in dial.env_defaults else 'default'
         return DialState(value=default, source=source, **base)
 
-    def describe_many(self, keys: Iterable[str]) -> dict[str, DialState]:
+    def describe_many(self, keys: Iterable[str], environment: str | None = None) -> dict[str, DialState]:
         from .models import DialValue
 
         keys = list(keys)
-        env = dials_settings.ENVIRONMENT
+        env = dials_settings.ENVIRONMENT if environment is None else environment
         rows = {(r.key, r.environment): r for r in DialValue.objects.filter(key__in=keys, environment__in=['', env])}
-        return {key: self.describe(key, rows=rows) for key in keys}
+        return {key: self.describe(key, rows=rows, environment=env) for key in keys}
 
     def _decode(self, dial: Dial, stored: Any) -> Any:
         if encryption.is_encrypted(stored):
-            stored = encryption.decrypt(stored)
+            if not (dial.encrypted or dial.secret):
+                raise DialsDecryptionError(f'{dial.key} is not an encrypted dial but holds an encrypted token.')
+            try:
+                stored = encryption.decrypt(stored)
+            except Exception as exc:  # noqa: BLE001 - cryptography's InvalidToken, or a missing dependency
+                msg = f'{dial.key} cannot be decrypted with the configured DIALS_ENCRYPTION_KEYS.'
+                raise DialsDecryptionError(msg) from exc
         return None if stored is None else dial.deserialize(stored)
+
+    def _decode_or_default(self, dial: Dial, stored: Any) -> Any:
+        """Decode for the read path: a row the current code cannot read logs an error and yields the default."""
+        try:
+            return self._decode(dial, stored)
+        except UNREADABLE_ERRORS as exc:
+            logger.error(f'django-dials: stored value of {dial.key} is unreadable, using the default: {exc}')
+            return dial.get_default()
 
     def _encode(self, dial: Dial, value: Any) -> Any:
         stored = None if value is None else dial.serialize(value)
+        if encryption.is_encrypted(stored) and not dial.encrypted:
+            raise ValidationError({dial.key: 'This value has the shape of an encrypted token and cannot be stored.'})
+        size = len(json.dumps(stored, cls=DjangoJSONEncoder))
+        if size > dials_settings.MAX_VALUE_BYTES:
+            raise ValidationError(
+                {dial.key: f'Value is {size:,} bytes; dials allow at most {dials_settings.MAX_VALUE_BYTES:,}.'}
+            )
         return encryption.encrypt(stored) if dial.encrypted else stored
 
     def _get_locked(self, dial: Dial) -> Any:
@@ -183,12 +211,16 @@ class DialStore:
         state = self._state
         if state is not None and time.monotonic() - self._checked_at < dials_settings.LOCAL_CACHE_TTL:
             return state
-        with self._lock:
+        if not self._lock.acquire(blocking=state is None):
+            return state  # another thread is refreshing; serve the current snapshot meanwhile
+        try:
             state = self._state
             if state is None or time.monotonic() - self._checked_at >= dials_settings.LOCAL_CACHE_TTL:
                 state = self._refresh(state)
                 self._state, self._checked_at = state, time.monotonic()
             return state
+        finally:
+            self._lock.release()
 
     def _refresh(self, current: _Snapshot | None) -> _Snapshot:
         version = self._read_version()
@@ -200,7 +232,8 @@ class DialStore:
             if stored is None:
                 # Keep the last known good values (retried after the TTL); with none yet, defaults apply.
                 return _Snapshot(current.stored if current else {}, None, current.values if current else {})
-            if version:
+            # Inside a transaction the rows may predate the version bump; let a reader outside one fill the cache.
+            if version and not connection.in_atomic_block:
                 self._write_cached_snapshot(version, stored)
         return _Snapshot(stored, version, {})
 
@@ -247,13 +280,11 @@ class DialStore:
         with ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(in_thread).result()
 
-    def _query_db(self, key: str | None = None) -> dict[str, Any] | None:
+    def _query_db(self) -> dict[str, Any] | None:
         from .models import DialValue
 
         env = dials_settings.ENVIRONMENT
         qs = DialValue.objects.filter(environment__in=['', env])
-        if key is not None:
-            qs = qs.filter(key=key)
         # A savepoint keeps a failed query (e.g. table not migrated yet) from aborting the caller's transaction.
         guard = transaction.atomic() if connection.in_atomic_block else nullcontext()
         try:
@@ -267,6 +298,21 @@ class DialStore:
             snapshot[key] = value
         return snapshot
 
+    def _uncommitted_snapshot(self) -> _Snapshot | None:
+        """This thread's own view while its transaction holds uncommitted dial writes; None otherwise."""
+        hook = getattr(self._local, 'hook', None)
+        if hook is None:
+            return None
+        # The hook leaves run_on_commit when its transaction (or savepoint) commits or rolls back.
+        if not connection.in_atomic_block or not any(entry[1] is hook for entry in connection.run_on_commit):
+            self._local.hook, self._local.snapshot = None, None
+            return None
+        snapshot = getattr(self._local, 'snapshot', None)
+        if snapshot is None:
+            stored = self._query_db()
+            snapshot = self._local.snapshot = _Snapshot(stored or {}, None, {})
+        return snapshot
+
     def invalidate(self) -> None:
         """Force every process to reload: bump the shared version and drop the local snapshot."""
         try:
@@ -277,12 +323,13 @@ class DialStore:
 
     def clear_local(self) -> None:
         with self._lock:
-            self._state, self._checked_at, self._locked, self._uncommitted = None, 0.0, {}, False
+            self._state, self._checked_at, self._locked = None, 0.0, {}
+        self._local.snapshot = None
 
     # -- writes ----------------------------------------------------------------------------------------------------
 
-    def set(self, key: str, value: Any, **kwargs: Any) -> None:
-        self.set_many({key: value}, **kwargs)
+    def set(self, key: str, value: Any, **kwargs: Any) -> bool:
+        return bool(self.set_many({key: value}, **kwargs))
 
     def set_many(
         self,
@@ -292,7 +339,7 @@ class DialStore:
         reason: str = '',
         source: str = 'code',
         environment: str | None = None,
-        action: str = 'set',
+        _action: str = 'set',
     ) -> list[str]:
         """Validate and store several dials atomically. Returns the keys that actually changed."""
         env = self._write_environment(environment)
@@ -307,9 +354,11 @@ class DialStore:
             except ValidationError as exc:
                 errors[key] = exc.error_list
         if errors:
-            raise ValidationError({k: v for k, v in errors.items()})
-        self._validate_groups(cleaned)
-        return self._write(cleaned, user=user, reason=reason, source=source, environment=env, action=action)
+            raise ValidationError(dict(errors))
+        for key, value in cleaned.items():
+            self._encode(registry.get_dial(key), value)  # size and shape checks before any row is touched
+        self._validate_groups(cleaned, env)
+        return self._write(cleaned, user=user, reason=reason, source=source, environment=env, action=_action)
 
     def reset(self, key: str, **kwargs: Any) -> bool:
         return bool(self.reset_many([key], **kwargs))
@@ -323,17 +372,24 @@ class DialStore:
         source: str = 'code',
         environment: str | None = None,
     ) -> list[str]:
-        from .models import DialChange, DialValue
+        from .models import DialChange
 
         env = self._write_environment(environment)
+        keys = list(keys)
+        for key in keys:
+            if registry.has_dial(key) and self._get_locked(registry.get_dial(key)) is not _MISSING:
+                raise DialLockedError(f'{key} is locked by {env_var_name(registry.get_dial(key))} or DIALS_OVERRIDES.')
+        self._validate_groups({k: registry.get_dial(k).get_default(env) for k in keys if registry.has_dial(k)}, env)
         changed: list[tuple[Dial, Any]] = []
         with transaction.atomic():
-            rows = DialValue.objects.select_for_update().filter(key__in=list(keys), environment=env)
-            for row in rows:
-                dial = registry.get_dial(row.key) if registry.has_dial(row.key) else None
+            rows = self._rows_for_update(keys, env)
+            for key in keys:
+                row = _effective_row(rows, key, dials_settings.ENVIRONMENT) if env == '' else rows.get((key, env))
+                if row is None:
+                    continue
                 DialChange.objects.create(
                     key=row.key,
-                    environment=env,
+                    environment=row.environment,
                     action=DialChange.Action.RESET,
                     old_value=row.value,
                     new_value=None,
@@ -343,8 +399,9 @@ class DialStore:
                     reason=reason,
                 )
                 row.delete()
-                if dial is not None:
-                    changed.append((dial, row.value))
+                if registry.has_dial(key):
+                    dial = registry.get_dial(key)
+                    changed.append((dial, self._decode_or_default(dial, row.value)))
             self._on_commit(changed, env, user, source, reason, reset=True)
         return [d.key for d, _ in changed]
 
@@ -365,58 +422,64 @@ class DialStore:
             reason=reason,
             source=source,
             environment=change.environment,
-            action=DialChange.Action.ROLLBACK,
+            _action=DialChange.Action.ROLLBACK,
         )
 
     def _write_environment(self, environment: str | None) -> str:
         if environment is not None:
-            return environment
+            return environment.strip().lower()
         return dials_settings.ENVIRONMENT if dials_settings.SCOPE_VALUES_BY_ENVIRONMENT else ''
 
-    def _validate_groups(self, cleaned: Mapping[str, Any]) -> None:
+    def _rows_for_update(self, keys: list[str], environment: str) -> dict[tuple[str, str], Any]:
+        """Lock the rows a write may touch: the requested environment's, and the current one's when they shadow."""
+        from .models import DialValue
+
+        envs = {environment, dials_settings.ENVIRONMENT} if environment == '' else {environment}
+        qs = DialValue.objects.select_for_update().filter(key__in=keys, environment__in=list(envs))
+        return {(r.key, r.environment): r for r in qs}
+
+    def _validate_groups(self, proposed_values: Mapping[str, Any], environment: str) -> None:
         by_group: dict[type, dict[str, Any]] = {}
-        for key, value in cleaned.items():
+        for key, value in proposed_values.items():
             dial = registry.get_dial(key)
             by_group.setdefault(dial.group, {})[dial.name] = value
         for group, proposed in by_group.items():
             others = [d.key for name, d in group._meta.dials.items() if name not in proposed]
-            current = {registry.get_dial(k).name: s.value for k, s in self.describe_many(others).items()}
+            states = self.describe_many(others, environment=environment or None)
+            current = {registry.get_dial(k).name: s.value for k, s in states.items()}
             group.clean({**current, **proposed})
 
     def _write(
         self, cleaned: Mapping[str, Any], *, user: Any, reason: str, source: str, environment: str, action: str
     ) -> list[str]:
-        from .models import DialChange, DialValue
+        from .models import DialChange
 
         changed: list[tuple[Dial, Any]] = []
         with transaction.atomic():
-            rows = {
-                r.key: r
-                for r in DialValue.objects.select_for_update().filter(key__in=list(cleaned), environment=environment)
-            }
+            rows = self._rows_for_update(list(cleaned), environment)
             for key, value in cleaned.items():
                 dial = registry.get_dial(key)
-                row = rows.get(key)
-                old_stored = row.value if row else None
-                old_value = self._decode(dial, old_stored) if row else _MISSING
-                if row is not None and old_value == value and action != DialChange.Action.ROLLBACK:
+                # A global write lands on the row that is actually in effect, so it never hides behind an env row.
+                row = _effective_row(rows, key, dials_settings.ENVIRONMENT) if environment == '' else None
+                row = row or rows.get((key, environment))
+                row_env = row.environment if row is not None else environment
+                old_stored = row.value if row is not None else None
+                try:
+                    old_value = self._decode(dial, old_stored) if row is not None else _MISSING
+                except UNREADABLE_ERRORS:
+                    old_value = _MISSING  # an unreadable row is always overwritten
+                if row is not None and old_value is not _MISSING and old_value == value and action != 'rollback':
                     continue
                 stored = self._encode(dial, value)
                 if row is None:
-                    DialValue.objects.create(
-                        key=key,
-                        environment=environment,
-                        value=stored,
-                        updated_by=_user_or_none(user),
-                        updated_by_repr=_user_repr(user),
-                    )
+                    row = self._create_or_claim(key, row_env, stored, user)
                 else:
                     row.value, row.revision = stored, row.revision + 1
                     row.updated_by, row.updated_by_repr = _user_or_none(user), _user_repr(user)
                     row.save(update_fields=['value', 'revision', 'updated_by', 'updated_by_repr', 'updated_at'])
                 DialChange.objects.create(
                     key=key,
-                    environment=environment,
+                    environment=row_env,
                     action=action,
                     old_value=old_stored,
                     new_value=stored,
@@ -426,8 +489,28 @@ class DialStore:
                     reason=reason,
                 )
                 changed.append((dial, None if old_value is _MISSING else old_value))
-            self._on_commit(changed, environment, user, source, reason)
+            self._on_commit(changed, environment, user, source, reason, new_values=cleaned)
         return [d.key for d, _ in changed]
+
+    def _create_or_claim(self, key: str, environment: str, stored: Any, user: Any):
+        """Insert the first row for a key; if another transaction got there first, update that row instead."""
+        from .models import DialValue
+
+        try:
+            with transaction.atomic():
+                return DialValue.objects.create(
+                    key=key,
+                    environment=environment,
+                    value=stored,
+                    updated_by=_user_or_none(user),
+                    updated_by_repr=_user_repr(user),
+                )
+        except IntegrityError:
+            row = DialValue.objects.select_for_update().get(key=key, environment=environment)
+            row.value, row.revision = stored, row.revision + 1
+            row.updated_by, row.updated_by_repr = _user_or_none(user), _user_repr(user)
+            row.save(update_fields=['value', 'revision', 'updated_by', 'updated_by_repr', 'updated_at'])
+            return row
 
     def _on_commit(
         self,
@@ -437,17 +520,17 @@ class DialStore:
         source: str,
         reason: str,
         reset: bool = False,
+        new_values: Mapping[str, Any] | None = None,
     ) -> None:
         if not changed:
             return
-        with self._lock:
-            self._uncommitted, self._state = True, None
 
         def after_commit() -> None:
+            self._local.hook = None
             self.invalidate()
             for dial, old in changed:
-                new = self.get(dial.key) if not reset else dial.get_default()
-                dial_changed.send(
+                new = dial.get_default(environment or None) if reset else new_values[dial.key]
+                responses = dial_changed.send_robust(
                     sender=dial.group,
                     key=dial.key,
                     old_value=old,
@@ -457,7 +540,11 @@ class DialStore:
                     source=source,
                     reason=reason,
                 )
+                for receiver, response in responses:
+                    if isinstance(response, Exception):
+                        logger.error(f'django-dials: dial_changed receiver {receiver!r} failed', exc_info=response)
 
+        self._local.hook, self._local.snapshot = after_commit, None
         transaction.on_commit(after_commit)
 
     # -- test overrides --------------------------------------------------------------------------------------------
@@ -470,6 +557,12 @@ class DialStore:
 
     def pop_overrides(self) -> None:
         self._test_overrides.pop()
+
+
+def _effective_row(rows: Mapping[tuple[str, str], Any], key: str, environment: str) -> Any:
+    """The row a read resolves to: the current environment's, else the global one."""
+    row = rows.get((key, environment)) if environment else None
+    return row if row is not None else rows.get((key, ''))
 
 
 def env_var_name(dial: Dial) -> str:

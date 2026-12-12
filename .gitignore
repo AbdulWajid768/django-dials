@@ -8,3 +8,4 @@ build/
 .ruff_cache/
 example/db.sqlite3
 example/.cache/
+.idea/

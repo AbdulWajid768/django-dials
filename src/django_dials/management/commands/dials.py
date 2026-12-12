@@ -164,14 +164,16 @@ class Command(BaseCommand):
                     row.value = encryption.rotate(row.value)
                     row.save(update_fields=['value'])
                     count += 1
-            for change in DialChange.objects.select_for_update():
-                fields = [f for f in ('old_value', 'new_value') if encryption.is_encrypted(getattr(change, f))]
-                for field in fields:
-                    setattr(change, field, encryption.rotate(getattr(change, field)))
-                if fields:
-                    change.save(update_fields=fields)
-                    history += 1
             transaction.on_commit(store.invalidate)
+        # History is append-only and may be large: rotate it in short transactions after the live values.
+        for change in DialChange.objects.order_by('pk').iterator(chunk_size=500):
+            fields = [f for f in ('old_value', 'new_value') if encryption.is_encrypted(getattr(change, f))]
+            if not fields:
+                continue
+            for field in fields:
+                setattr(change, field, encryption.rotate(getattr(change, field)))
+            change.save(update_fields=fields)
+            history += 1
         self.stdout.write(self.style.SUCCESS(f'Re-encrypted {count} value(s) and {history} history row(s).'))
 
     def do_import_constance(self, map: list[str], prefix: str, table: str, dry_run: bool, **_):
@@ -205,7 +207,7 @@ class Command(BaseCommand):
                 user='import-constance',
                 reason='Imported from django-constance',
                 source='import',
-                action='import',
+                _action='import',
             )
         self.stdout.write(self.style.SUCCESS(f'{"Would import" if dry_run else "Imported"} {len(values)} value(s).'))
 

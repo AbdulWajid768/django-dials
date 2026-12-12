@@ -34,8 +34,11 @@ def test_reading_never_writes_defaults():
 def test_unknown_key():
     with pytest.raises(UnknownDialError):
         dials['billing.nope']
-    with pytest.raises(UnknownDialError):
+    with pytest.raises(AttributeError):
         dials.nope  # noqa: B018
+    with pytest.raises(AttributeError):
+        dials.billing.nope  # noqa: B018
+    assert getattr(dials.billing, 'nope', 'fallback') == 'fallback'
 
 
 def test_set_persists_with_audit_trail():
@@ -246,7 +249,7 @@ def test_types_roundtrip():
             'billing.launch_at': '2027-01-01T09:00:00+00:00',
             'billing.grace': '2 00:00:00',
             'site.allowed_domains': 'a.com\nb.com\n',
-            'site.features': '{"beta": true}',
+            'site.features': {'beta': True},
         }
     )
     store.clear_local()

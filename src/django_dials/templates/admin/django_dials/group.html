@@ -23,7 +23,7 @@
         <div class="dials-status">{% include "admin/django_dials/_status.html" with state=row.state dial=row.dial %}</div>
       </div>
       <div class="dials-row-input">
-        {{ row.field }}
+        {{ row.revision }}{{ row.field }}
         {% if row.field.errors %}<div class="dials-errors">{{ row.field.errors|join:" " }}</div>{% endif %}
         {% if row.field.help_text and row.dial.secret %}<div class="dials-help">{{ row.field.help_text }}</div>{% endif %}
         <div class="dials-row-foot">
