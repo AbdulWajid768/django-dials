@@ -1,0 +1,38 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'django_dials/dials.css' %}">{% endblock %}
+{% block bodyclass %}{{ block.super }} dials-page{% endblock %}
+{% block coltype %}colM{% endblock %}
+{% block content_title %}{% endblock %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a> &rsaquo;
+  <a href="{{ dashboard_url }}">Dials</a>{% block crumbs %}{% endblock %}
+</div>
+{% endblock %}
+{% block content %}
+<div class="dials-layout">
+  <aside class="dials-sidebar">
+    <form class="dials-search" action="{{ dashboard_url }}" method="get" role="search">
+      <input type="search" name="q" value="{{ query|default:'' }}" placeholder="Search all dials…" aria-label="Search dials">
+    </form>
+    {% if environment %}<div class="dials-env">Environment <strong>{{ environment }}</strong>{% if scoped %} · values scoped{% endif %}</div>{% endif %}
+    <nav class="dials-nav">
+      <a href="{{ dashboard_url }}" class="dials-nav-item{% if not active_group and request.resolver_match.url_name == 'django_dials_dialvalue_changelist' %} active{% endif %}">Overview</a>
+      <div class="dials-nav-heading">Groups</div>
+      {% for item in nav %}
+        <a href="{{ item.url }}" class="dials-nav-item{% if item.active %} active{% endif %}">
+          <span>{{ item.meta.label }}</span>
+          <span class="dials-counts">{% if item.modified %}<span class="dials-badge dials-badge-modified" title="{{ item.modified }} changed from default">{{ item.modified }}</span>{% endif %}<span class="dials-count">{{ item.count }}</span></span>
+        </a>
+      {% empty %}
+        <p class="dials-muted">No dial groups registered. Add a <code>dials.py</code> to an app.</p>
+      {% endfor %}
+      <div class="dials-nav-heading">Audit</div>
+      <a href="{{ history_url }}" class="dials-nav-item{% if request.resolver_match.url_name == 'django_dials_history' %} active{% endif %}">Change history</a>
+      {% if can_export %}<a href="{{ export_url }}" class="dials-nav-item">Export JSON</a>{% endif %}
+    </nav>
+  </aside>
+  <main class="dials-main">{% block dials_main %}{% endblock %}</main>
+</div>
+{% endblock %}

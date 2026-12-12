@@ -1,0 +1,52 @@
+{% extends "admin/django_dials/base.html" %}
+{% block crumbs %} &rsaquo; {{ meta.label }}{% endblock %}
+{% block dials_main %}
+<div class="dials-header">
+  <div>
+    <h2 class="dials-title">{{ meta.label }}</h2>
+    {% if meta.description %}<p class="dials-muted">{{ meta.description }}</p>{% endif %}
+  </div>
+  <a class="button" href="{{ history_url }}?key={{ meta.namespace }}.">History</a>
+</div>
+<form method="post" novalidate>{% csrf_token %}
+  {% if form.non_field_errors %}<div class="errornote">{{ form.non_field_errors|join:" " }}</div>{% elif form.errors %}<p class="errornote">Please correct the errors below.</p>{% endif %}
+  {% if not editable %}<p class="dials-readonly-note">You can view these dials but not change them.</p>{% endif %}
+  {% for section in sections %}
+  <section class="dials-section">
+    {% if section.title %}<h3 class="dials-section-title">{{ section.title }}</h3>{% endif %}
+    {% for row in section.rows %}
+    <div class="dials-row{% if row.state.is_modified %} is-modified{% endif %}{% if row.field.errors %} has-error{% endif %}" id="dial-{{ row.dial.name }}">
+      <div class="dials-row-meta">
+        <label for="{{ row.field.id_for_label }}" class="dials-label">{{ row.dial.verbose_name }}</label>
+        <div class="dials-key">{{ row.dial.key }} <span class="dials-type">{{ row.dial.type_name }}</span></div>
+        {% if row.dial.help_text %}<div class="dials-help">{{ row.dial.help_text }}</div>{% endif %}
+        <div class="dials-status">{% include "admin/django_dials/_status.html" with state=row.state dial=row.dial %}</div>
+      </div>
+      <div class="dials-row-input">
+        {{ row.field }}
+        {% if row.field.errors %}<div class="dials-errors">{{ row.field.errors|join:" " }}</div>{% endif %}
+        {% if row.field.help_text and row.dial.secret %}<div class="dials-help">{{ row.field.help_text }}</div>{% endif %}
+        <div class="dials-row-foot">
+          <span>Default: <code>{{ row.default_display }}</code></span>
+          {% if row.state.updated_at %}<span title="{{ row.state.updated_at }}">Changed {{ row.state.updated_at|timesince }} ago{% if row.state.updated_by %} by <strong>{{ row.state.updated_by }}</strong>{% endif %}</span>{% endif %}
+          {% if row.state.is_locked %}<span>Pinned by <code>{{ row.env_var }}</code> or DIALS_OVERRIDES</span>{% endif %}
+          {% if row.reset and editable %}<label class="dials-reset">{{ row.reset }} Reset to default</label>{% endif %}
+          <a href="{{ row.history_url }}">History</a>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+  {% endfor %}
+  {% if editable %}
+  <div class="dials-submit">
+    <div class="dials-reason">
+      <label for="{{ form.reason.id_for_label }}">{{ form.reason.label }}{% if meta.require_reason %} <span class="dials-required">(required)</span>{% endif %}</label>
+      {{ form.reason }}
+      {% if form.reason.errors %}<div class="dials-errors">{{ form.reason.errors|join:" " }}</div>{% endif %}
+    </div>
+    <input type="submit" class="default" value="Save changes">
+  </div>
+  {% endif %}
+</form>
+{% endblock %}

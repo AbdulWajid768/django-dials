@@ -1,0 +1,48 @@
+{% extends "admin/django_dials/base.html" %}
+{% block dials_main %}
+{% if query %}
+  <h2 class="dials-title">Results for “{{ query }}”</h2>
+  {% if results %}
+  <table class="dials-table">
+    <thead><tr><th>Dial</th><th>Current value</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for r in results %}
+      <tr>
+        <td><a href="{{ r.url }}"><strong>{{ r.dial.verbose_name }}</strong></a><div class="dials-key">{{ r.dial.key }}</div></td>
+        <td class="dials-value">{{ r.display }}</td>
+        <td>{% include "admin/django_dials/_status.html" with state=r.state dial=r.dial %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="dials-muted">No dials match.</p>{% endif %}
+{% else %}
+  <h2 class="dials-title">Dials</h2>
+  <p class="dials-muted">Runtime settings, grouped by area. Changes apply to every worker within seconds and are recorded in the change history.</p>
+  <div class="dials-cards">
+    {% for item in nav %}
+    <a class="dials-card" href="{{ item.url }}">
+      <div class="dials-card-title">{{ item.meta.label }}</div>
+      {% if item.meta.description %}<div class="dials-card-desc">{{ item.meta.description|truncatechars:110 }}</div>{% endif %}
+      <div class="dials-card-foot">{{ item.count }} dial{{ item.count|pluralize }}{% if item.modified %} · <span class="dials-text-modified">{{ item.modified }} changed</span>{% endif %}</div>
+    </a>
+    {% endfor %}
+  </div>
+  {% if recent %}
+  <h3 class="dials-subtitle">Recent changes</h3>
+  <table class="dials-table">
+    <thead><tr><th>When</th><th>Dial</th><th>New value</th><th>By</th></tr></thead>
+    <tbody>
+    {% for r in recent %}
+      <tr>
+        <td title="{{ r.change.changed_at }}">{{ r.change.changed_at|timesince }} ago</td>
+        <td><a href="{{ history_url }}?key={{ r.change.key|urlencode }}" class="dials-key">{{ r.change.key }}</a></td>
+        <td class="dials-value">{% if r.change.action == 'reset' %}<em>reset to default</em>{% else %}{{ r.new }}{% endif %}</td>
+        <td>{{ r.change.changed_by_repr|default:"system" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+{% endif %}
+{% endblock %}

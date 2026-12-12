@@ -1,0 +1,43 @@
+{% extends "admin/django_dials/base.html" %}
+{% block crumbs %} &rsaquo; History{% endblock %}
+{% block dials_main %}
+<div class="dials-header">
+  <h2 class="dials-title">{{ title }}</h2>
+  <form method="get" class="dials-filter">
+    <input type="text" name="key" value="{{ key }}" placeholder="Dial key">
+    <input type="text" name="user" value="{{ user_filter }}" placeholder="Changed by">
+    <input type="submit" value="Filter">
+  </form>
+</div>
+{% if entries %}
+<table class="dials-table">
+  <thead><tr><th>When</th><th>Dial</th><th>Change</th><th>By</th><th>Reason</th><th></th></tr></thead>
+  <tbody>
+  {% for e in entries %}
+  <tr>
+    <td title="{{ e.change.changed_at }}">{{ e.change.changed_at|date:"Y-m-d H:i" }}<div class="dials-muted">{{ e.change.changed_at|timesince }} ago</div></td>
+    <td><span class="dials-key">{{ e.change.key }}</span>{% if e.change.environment %} <span class="dials-badge dials-badge-env">{{ e.change.environment }}</span>{% endif %}{% if not e.known %} <span class="dials-badge dials-badge-warn">removed</span>{% endif %}</td>
+    <td class="dials-value">
+      {% if e.change.action == 'reset' %}<span class="dials-old">{{ e.old }}</span> → <em>default</em>
+      {% else %}<span class="dials-old">{{ e.old }}</span> → <span class="dials-new">{{ e.new }}</span>{% endif %}
+      <div class="dials-muted">{{ e.change.get_action_display }} · {{ e.change.source }}</div>
+    </td>
+    <td>{{ e.change.changed_by_repr|default:"system" }}</td>
+    <td>{{ e.change.reason }}</td>
+    <td>{% if e.can_rollback %}
+      <form method="post" action="{{ e.rollback_url }}" onsubmit="return confirm('Restore {{ e.change.key|escapejs }} to this value?')">{% csrf_token %}
+        <button type="submit" class="button">Restore</button>
+      </form>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if page.has_other_pages %}
+<p class="paginator">
+  {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}&key={{ key|urlencode }}&user={{ user_filter|urlencode }}">‹ Newer</a>{% endif %}
+  Page {{ page.number }} of {{ page.paginator.num_pages }}
+  {% if page.has_next %}<a href="?page={{ page.next_page_number }}&key={{ key|urlencode }}&user={{ user_filter|urlencode }}">Older ›</a>{% endif %}
+</p>
+{% endif %}
+{% else %}<p class="dials-muted">No changes recorded{% if key %} for {{ key }}{% endif %}.</p>{% endif %}
+{% endblock %}

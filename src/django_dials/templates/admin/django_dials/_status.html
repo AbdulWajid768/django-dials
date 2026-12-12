@@ -1,0 +1,8 @@
+{% if state.source == 'database' %}<span class="dials-badge dials-badge-modified">Modified{% if state.stored_environment %} · {{ state.stored_environment }}{% endif %}</span>
+{% elif state.source == 'env-default' %}<span class="dials-badge dials-badge-env">{{ state.environment }} default</span>
+{% elif state.source == 'locked-env' %}<span class="dials-badge dials-badge-locked" title="Set by environment variable">Locked · env var</span>
+{% elif state.source == 'locked-settings' %}<span class="dials-badge dials-badge-locked" title="Set by DIALS_OVERRIDES">Locked · settings</span>
+{% elif state.source == 'test-override' %}<span class="dials-badge dials-badge-locked">Test override</span>
+{% else %}<span class="dials-badge">Default</span>{% endif %}
+{% if dial.encrypted %}<span class="dials-badge dials-badge-secure" title="Encrypted at rest">Encrypted</span>{% endif %}
+{% if dial.deprecated %}<span class="dials-badge dials-badge-warn">Deprecated</span>{% endif %}

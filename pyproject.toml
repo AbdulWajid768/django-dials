@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "django-dials"
+version = "0.1.0.dev0"
+description = "Typed, cached, audited runtime settings for Django — grouped admin, per-environment values and encryption at rest."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "django-dials contributors" }]
+keywords = ["django", "settings", "configuration", "runtime", "constance", "feature-flags", "admin"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Framework :: Django",
+    "Framework :: Django :: 4.2",
+    "Framework :: Django :: 5.1",
+    "Framework :: Django :: 5.2",
+    "Framework :: Django :: 6.0",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = ["Django>=4.2"]
+
+[project.optional-dependencies]
+encryption = ["cryptography>=42"]
+dev = ["pytest>=8", "pytest-django>=4.8", "ruff>=0.6", "cryptography>=42"]
+
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/django_dials"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "tests.settings"
+pythonpath = [".", "src"]
+testpaths = ["tests"]
+markers = ["keep_dials_state: skip the autouse store/cache reset"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/migrations/*" = ["E501"]
+
+[tool.ruff.format]
+quote-style = "single"
