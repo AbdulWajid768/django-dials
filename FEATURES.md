@@ -124,8 +124,9 @@ GrowthBook, Consul KV and Spring Cloud Config. Their common features:
 - ✅ `override_dials(...)` as a decorator (function or TestCase class) or a context manager. It validates the values
   you pass.
 - ✅ `manage.py dials list | get | set | reset | history | export | import | prune | rotate-keys | import-constance`.
-- ✅ **Migration from constance**: `dials import-constance` reads the constance 4.x *database* backend table
-  (`--prefix` for `CONSTANCE_DATABASE_PREFIX`) and matches keys by name or explicit `--map`. 🗓 Redis backend.
+- ✅ **Migration from constance**: `dials from-constance` generates a typed `dials.py` from `CONSTANCE_CONFIG`,
+  `dials import-constance` copies the stored values through constance itself (any backend) or straight from its
+  database table, and `django_dials.compat.constance` provides a drop-in `config` object and `override_config`.
 - ✅ Template tag `{% dial "site.banner" %}` and a `dials` context processor.
 - 🗓 A DRF/JSON API (read for the frontend, write for staff), a pytest plugin with fixtures, type stubs, and a
   stale-dial report.

@@ -22,7 +22,7 @@
   <div class="dials-cards">
     {% for item in nav %}
     <a class="dials-card" href="{{ item.url }}">
-      <div class="dials-card-title">{{ item.meta.label }}</div>
+      <div class="dials-card-title">{% if item.meta.icon %}{{ item.meta.icon }} {% endif %}{{ item.meta.label }}</div>
       {% if item.meta.description %}<div class="dials-card-desc">{{ item.meta.description|truncatechars:110 }}</div>{% endif %}
       <div class="dials-card-foot">{{ item.count }} dial{{ item.count|pluralize }}{% if item.modified %} · <span class="dials-text-modified">{{ item.modified }} changed</span>{% endif %}</div>
     </a>

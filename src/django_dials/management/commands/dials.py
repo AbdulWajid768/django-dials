@@ -1,4 +1,4 @@
-"""``manage.py dials <list|get|set|reset|history|export|import|prune|rotate-keys|import-constance>``."""
+"""``manage.py dials <list|get|set|reset|history|export|import|prune|rotate-keys|from-constance|import-constance>``."""
 
 from __future__ import annotations
 
@@ -60,7 +60,17 @@ class Command(BaseCommand):
 
         sub.add_parser('rotate-keys', help='Re-encrypt encrypted values with the newest DIALS_ENCRYPTION_KEYS key.')
 
-        p = sub.add_parser('import-constance', help="Copy values from django-constance's database table.")
+        p = sub.add_parser('from-constance', help='Print a dials.py generated from CONSTANCE_CONFIG.')
+        p.add_argument('--output', '-o', default='-', help='Write to this file instead of stdout.')
+
+        p = sub.add_parser('import-constance', help='Copy stored values from django-constance.')
+        p.add_argument(
+            '--source',
+            choices=['auto', 'installed', 'table'],
+            default='auto',
+            help="'installed' reads through the constance package (any backend); 'table' reads the database "
+            'backend table directly, for when constance is already uninstalled. Default: installed if available.',
+        )
         p.add_argument(
             '--map',
             action='append',
@@ -176,28 +186,59 @@ class Command(BaseCommand):
             history += 1
         self.stdout.write(self.style.SUCCESS(f'Re-encrypted {count} value(s) and {history} history row(s).'))
 
-    def do_import_constance(self, map: list[str], prefix: str, table: str, dry_run: bool, **_):
-        """Reads the constance *database* backend table (Redis backends are not supported)."""
-        from django.db import connection
+    def do_from_constance(self, output: str, **_):
+        from django.conf import settings
+
+        from django_dials.compat.constance import generate_dials_module
+
+        config = getattr(settings, 'CONSTANCE_CONFIG', None)
+        if not config:
+            raise CommandError('CONSTANCE_CONFIG is empty or missing from settings.')
+        source = generate_dials_module(
+            config,
+            getattr(settings, 'CONSTANCE_CONFIG_FIELDSETS', None),
+            getattr(settings, 'CONSTANCE_ADDITIONAL_FIELDS', None),
+        )
+        if output == '-':
+            self.stdout.write(source)
+        else:
+            with open(output, 'w', encoding='utf-8') as fh:
+                fh.write(source)
+            self.stdout.write(self.style.SUCCESS(f'Wrote {output}; review the TODO comments before using it.'))
+
+    def do_import_constance(self, map: list[str], prefix: str, table: str, source: str, dry_run: bool, **_):
+        from django_dials.compat.constance import dial_name, keys_by_name
 
         mapping = dict(m.split('=', 1) for m in map)
-        by_name = {d.name.upper(): d.key for d in registry.dials()}
-        quoted = connection.ops.quote_name(table)
-        with connection.cursor() as cursor:
-            try:
-                with transaction.atomic():
-                    cursor.execute(f'SELECT {connection.ops.quote_name("key")}, value FROM {quoted}')  # noqa: S608
-                    rows = cursor.fetchall()
-            except Exception as exc:  # noqa: BLE001
-                raise CommandError(f'Could not read the {table} table: {exc}') from exc
+        by_name = keys_by_name()
+        if source == 'auto':
+            source = 'installed' if _constance_installed() else 'table'
+        self.stdout.write(
+            f'Reading constance values via {"the installed package" if source == "installed" else table}.'
+        )
+        raw_values = self._read_constance_installed() if source == 'installed' else self._read_constance_table(table)
         values: dict[str, Any] = {}
-        for stored_key, raw in rows:
+        for stored_key, raw in raw_values.items():
             ckey = stored_key[len(prefix) :] if prefix and stored_key.startswith(prefix) else stored_key
-            key = mapping.get(ckey) or by_name.get(ckey.upper())
+            key = mapping.get(ckey)
+            if key is None:
+                candidates = by_name.get(ckey.lower()) or by_name.get(dial_name(ckey)) or []
+                if len(candidates) > 1:
+                    joined = ', '.join(candidates)
+                    self.stderr.write(self.style.WARNING(f'Constance key {ckey} matches {joined}; use --map {ckey}=…'))
+                    continue
+                key = candidates[0] if candidates else None
             if key is None:
                 self.stderr.write(self.style.WARNING(f'No dial for constance key {ckey}; use --map {ckey}=group.name'))
                 continue
-            values[key] = _decode_constance(raw)
+            value = raw if source == 'installed' else _decode_constance(raw)
+            dial = registry.get_dial(key)
+            try:
+                if dial.clean(value) == dial.get_default():
+                    continue  # defaults stay in code
+            except Exception:  # noqa: BLE001 - let set_many report the validation error
+                pass
+            values[key] = value
         for key, value in values.items():
             shown = registry.get_dial(key).display('x') if registry.get_dial(key).secret else repr(value)
             self.stdout.write(f'{key} = {shown}')
@@ -210,6 +251,40 @@ class Command(BaseCommand):
                 _action='import',
             )
         self.stdout.write(self.style.SUCCESS(f'{"Would import" if dry_run else "Imported"} {len(values)} value(s).'))
+
+    def _read_constance_installed(self) -> dict[str, Any]:
+        """Read through constance itself, so every backend (database, Redis, memory) and its codec are handled."""
+        try:
+            from constance import config
+            from constance import settings as constance_settings
+        except ImportError as exc:
+            raise CommandError('django-constance is not installed; use --source table.') from exc
+        return {key: getattr(config, key) for key in constance_settings.CONFIG}
+
+    def _read_constance_table(self, table: str) -> dict[str, Any]:
+        from django.db import connection
+
+        quoted = connection.ops.quote_name(table)
+        with connection.cursor() as cursor:
+            try:
+                with transaction.atomic():
+                    cursor.execute(f'SELECT {connection.ops.quote_name("key")}, value FROM {quoted}')  # noqa: S608
+                    rows = cursor.fetchall()
+            except Exception as exc:  # noqa: BLE001
+                raise CommandError(f'Could not read the {table} table: {exc}') from exc
+        return dict(rows)
+
+
+def _constance_installed() -> bool:
+    """True when constance is importable *and* still configured, so its config object can actually be read."""
+    from django.apps import apps
+    from django.conf import settings
+
+    try:
+        import constance  # noqa: F401
+    except ImportError:
+        return False
+    return apps.is_installed('constance') and bool(getattr(settings, 'CONSTANCE_CONFIG', None))
 
 
 def _decode_constance(raw: Any) -> Any:

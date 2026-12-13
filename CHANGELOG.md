@@ -2,6 +2,13 @@
 
 ## 0.1.0.dev0 (unreleased)
 
+- Migration from django-constance: `manage.py dials from-constance` generates a `dials.py` from `CONSTANCE_CONFIG`
+  (groups from `CONSTANCE_CONFIG_FIELDSETS`, types from defaults and `CONSTANCE_ADDITIONAL_FIELDS`);
+  `import-constance` reads through the installed constance package, so every backend works, and skips values equal
+  to the default; `django_dials.compat.constance` offers a drop-in `config` and `override_config`.
+- Documentation split into `docs/` (getting started, defining dials, reading and writing, admin, environments,
+  encryption, caching, CLI, testing, constance migration, settings reference).
+
 Review fixes (before the first release):
 
 - Reads: values returned by `get()` are copies, so callers cannot mutate the cached snapshot or a default;
