@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from django.core.exceptions import ValidationError
@@ -13,6 +14,7 @@ from django.db import transaction
 
 from django_dials import encryption
 from django_dials.exceptions import DialLockedError, UnknownDialError
+from django_dials.fields import same_value
 from django_dials.models import DialChange, DialValue
 from django_dials.registry import registry
 from django_dials.store import store
@@ -57,6 +59,8 @@ class Command(BaseCommand):
 
         p = sub.add_parser('prune', help='Delete stored values whose dial no longer exists.')
         p.add_argument('--yes', action='store_true', help='Actually delete (default is a dry run).')
+        p.add_argument('--reason', default='Pruned: the dial no longer exists')
+        p.add_argument('--by', default='cli', help='Name recorded in the audit trail.')
 
         sub.add_parser('rotate-keys', help='Re-encrypt encrypted values with the newest DIALS_ENCRYPTION_KEYS key.')
 
@@ -130,7 +134,12 @@ class Command(BaseCommand):
     def do_reset(self, key: str, reason: str, by: str, environment: str | None, **_):
         registry.get_dial(key)
         done = store.reset(key, user=by, reason=reason, source='cli', environment=environment)
-        self.stdout.write(self.style.SUCCESS(f'{key} reset to default.') if done else f'{key} was already default.')
+        state = store.describe(key, environment=environment)
+        if state.source == 'database':  # a global row shows through once an environment's own row is gone
+            text = f'{key} reset; ' if done else f'{key} has no value of its own to reset; '
+            self.stdout.write(f'{text}the global value {state.dial.display(state.value)} applies.')
+        else:
+            self.stdout.write(self.style.SUCCESS(f'{key} reset to default.') if done else f'{key} was already default.')
 
     def do_history(self, key: str, limit: int, **_):
         qs = DialChange.objects.all()
@@ -148,21 +157,30 @@ class Command(BaseCommand):
         self.stdout.write(_dumps(export_values(include_secrets=include_secrets)))
 
     def do_import(self, file: str, dry_run: bool, reason: str, by: str, **_):
-        data = json.load(sys.stdin if file == '-' else open(file, encoding='utf-8'))  # noqa: SIM115
+        try:
+            data = json.loads(sys.stdin.read() if file == '-' else Path(file).read_text(encoding='utf-8'))
+        except OSError as exc:
+            raise CommandError(f'Could not read {file}: {exc.strerror or exc}') from exc
+        except ValueError as exc:  # malformed JSON or not UTF-8
+            raise CommandError(f'{file} is not valid JSON: {exc}') from exc
+        if not isinstance(data, dict) or not isinstance(data.get('values', data), dict):
+            raise CommandError(f'{file} is not a dials export: expected an object of dial values.')
         cleaned, unknown = import_values(data, user=by, reason=reason, dry_run=dry_run)
         for key in unknown:
             self.stderr.write(self.style.WARNING(f'Skipped unknown dial {key}'))
         verb = 'Would apply' if dry_run else 'Applied'
         self.stdout.write(self.style.SUCCESS(f'{verb} {len(cleaned)} value(s).'))
 
-    def do_prune(self, yes: bool, **_):
+    def do_prune(self, yes: bool, reason: str, by: str, **_):
         orphans = DialValue.objects.exclude(key__in=registry.keys())
         keys = sorted(set(orphans.values_list('key', flat=True)))
         for key in keys:
             self.stdout.write(f'{"Deleting" if yes else "Would delete"} {key}')
         if yes and keys:
-            orphans.delete()  # history rows are kept
-            store.invalidate()
+            with transaction.atomic():
+                for row in orphans.select_for_update():
+                    store.delete_row(row, user=by, reason=reason, source='cli')
+                transaction.on_commit(store.invalidate)
         if not keys:
             self.stdout.write('No orphaned values.')
 
@@ -234,7 +252,7 @@ class Command(BaseCommand):
             value = raw if source == 'installed' else _decode_constance(raw)
             dial = registry.get_dial(key)
             try:
-                if dial.clean(value) == dial.get_default():
+                if same_value(dial.clean(value), dial.get_default()):
                     continue  # defaults stay in code
             except Exception:  # noqa: BLE001 - let set_many report the validation error
                 pass

@@ -6,7 +6,6 @@ from typing import Any
 
 from django import forms
 from django.core.exceptions import ValidationError
-from django.db import transaction
 
 from .store import DialState, store
 
@@ -95,13 +94,8 @@ class DialGroupForm(forms.Form):
         if self.errors:
             return []
         reason = self.cleaned_data.get('reason', '')
-        changed = []
         try:
-            with transaction.atomic():
-                if to_reset:  # first, so cross-dial validation of the sets sees the defaults
-                    changed += store.reset_many(to_reset, user=user, reason=reason, source='admin')
-                if to_set:
-                    changed += store.set_many(to_set, user=user, reason=reason, source='admin')
+            return store.apply(to_set, to_reset, user=user, reason=reason, source='admin')
         except ValidationError as exc:
             if hasattr(exc, 'error_dict'):
                 for key, errors in exc.error_dict.items():
@@ -110,4 +104,3 @@ class DialGroupForm(forms.Form):
             else:
                 self.add_error(None, exc)
             return []
-        return changed

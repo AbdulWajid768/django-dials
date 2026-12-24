@@ -124,7 +124,7 @@ class Dial(Generic[T]):
 
     def form_equal(self, a: T, b: T) -> bool:
         """Whether a submitted form value means the same as the stored one (so an untouched form writes nothing)."""
-        return a == b
+        return same_value(a, b)
 
     # -- conversion hooks ------------------------------------------------------------------------------------------
 
@@ -225,6 +225,17 @@ class Dial(Generic[T]):
 def copy_value(value: Any) -> Any:
     """Containers are copied so a caller mutating a value cannot change the default or the cached snapshot."""
     return copy.deepcopy(value) if isinstance(value, list | dict | set) else value
+
+
+def same_value(a: Any, b: Any) -> bool:
+    """``==``, except that ``True``, ``1`` and ``1.0`` differ, at any depth, as they do in JSON."""
+    if isinstance(a, bool | int | float) and isinstance(b, bool | int | float):
+        return type(a) is type(b) and a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_value(v, b[k]) for k, v in a.items())
+    if isinstance(a, list | tuple) and isinstance(b, list | tuple):
+        return len(a) == len(b) and all(map(same_value, a, b))
+    return a == b
 
 
 def _normalise_choices(choices: Any) -> list[tuple[Any, str]] | None:
