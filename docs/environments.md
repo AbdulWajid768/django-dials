@@ -41,7 +41,9 @@ environment) is the fallback for environments without their own. A write with an
 (or `--environment` on the CLI) always targets that environment.
 
 A write without an environment, where scoping is off, updates whichever row is in effect, so an environment-scoped
-row never silently shadows a global change.
+row never silently shadows a global change. A reset removes both the current environment's row and the global one, so
+the code default applies again; other environments' rows are kept. With scoping on, or with an explicit environment,
+a reset removes only that environment's row, and a global value, if there is one, shows through.
 
 ## Locking a value from the outside
 
@@ -51,7 +53,7 @@ An environment variable pins a dial for that deployment:
 DIALS_BILLING__TRIAL_DAYS=30    # DIALS_<NAMESPACE>__<NAME>, upper-cased
 ```
 
-So does `DIALS_OVERRIDES = {'billing.trial_days': 30}` in settings. The admin shows a **Locked** badge, the API raises
+So does `DIALS_OVERRIDES = {'billing.trial_days': 30}` in settings; the environment variable wins if both are set. The admin shows a **Locked** badge, the API raises
 `DialLockedError` on writes, and the system check `dials.E004` fails at startup if the locked value is invalid.
 Environment-variable locks are parsed like CLI input (`true`, `1:30:00`, JSON for lists and dicts).
 

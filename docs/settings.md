@@ -12,7 +12,7 @@ All settings are optional.
 | `DIALS_ENCRYPTION_KEYS` | `[]` | Fernet keys, newest first. Empty: derived from `SECRET_KEY` (warning `dials.W001`). |
 | `DIALS_ENV_VAR_OVERRIDES` | `True` | Honour `DIALS_<NAMESPACE>__<NAME>` environment variables as locks. |
 | `DIALS_ENV_VAR_PREFIX` | `'DIALS_'` | Prefix of those variables. |
-| `DIALS_OVERRIDES` | `{}` | Locks from settings: `{'billing.trial_days': 30}`. |
+| `DIALS_OVERRIDES` | `{}` | Locks from settings: `{'billing.trial_days': 30}`. An environment variable for the same dial wins. |
 | `DIALS_AUTODISCOVER_MODULE` | `'dials'` | Module name looked for in each installed app. |
 | `DIALS_MAX_VALUE_BYTES` | `65536` | Largest serialized value accepted. |
 

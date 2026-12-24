@@ -140,7 +140,7 @@ The hooks, in the order a value passes through them:
 | `deserialize(stored)` | loading: JSON to Python | identity |
 | `parse_string(text)` | the CLI and environment variables | `to_python` |
 | `formfield()` | building the admin field | `form_class(**form_kwargs())` |
-| `to_form_initial(value)` / `form_equal(a, b)` | rendering the admin and deciding whether a submission changed anything | identity / `==` |
+| `to_form_initial(value)` / `form_equal(a, b)` | rendering the admin and deciding whether a submission changed anything | identity / `==`, with `True`, `1` and `1.0` told apart |
 | `display(value)` | the admin's read-only rendering | `str`, masked when `secret` |
 
 `clean(value)` runs `to_python` then `validate`; call it when you need both.

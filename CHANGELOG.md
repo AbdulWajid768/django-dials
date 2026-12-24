@@ -8,6 +8,19 @@
   to the default; `django_dials.compat.constance` offers a drop-in `config` and `override_config`.
 - Documentation split into `docs/` (getting started, defining dials, reading and writing, admin, environments,
   encryption, caching, CLI, testing, constance migration, settings reference).
+- CI: lint, Python and Django matrix, Postgres and Redis, and the built wheel.
+
+Bug fixes (before the first release):
+
+- A change made while the cache was down is no longer hidden by the old snapshot when the cache comes back.
+- Admin: resetting one dial and changing another in the same save is validated as one change.
+- Reset: with scoping off, the current environment's row and the global row are both removed, so the default applies;
+  otherwise `dial_changed`, `clean()` and the CLI use the global value that shows through.
+- `True`, `1` and `1.0` are different values, so changing one to another in a JSON dial is saved.
+- An environment variable lock takes precedence over `DIALS_OVERRIDES`, as documented.
+- `dials prune` records what it deletes in the audit trail; `dials import` reports unusable files without a traceback.
+- Concurrent first writes of a dial record the value they replaced, in the audit trail and in `dial_changed`.
+- Values JSON cannot hold (dates, sets, NaN) raise `ValidationError`.
 
 Review fixes (before the first release):
 

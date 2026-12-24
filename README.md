@@ -93,6 +93,14 @@ ruff check . && ruff format --check .
 cd example && python manage.py migrate && python manage.py runserver   # demo admin
 ```
 
+The tests use SQLite and an in-memory cache. To run them on Postgres and Redis, as CI also does (the Redis database is
+flushed):
+
+```bash
+uv pip install -e ".[dev,services]"
+PGHOST=localhost PGUSER=postgres PGPASSWORD=postgres TEST_POSTGRES_DB=postgres TEST_REDIS_URL=redis://localhost:6379/15 pytest
+```
+
 ## License
 
 MIT

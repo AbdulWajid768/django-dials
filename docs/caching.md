@@ -20,6 +20,7 @@ backend (LocMem, Dummy) cannot carry the stamp between processes; `dials.W002` w
 | Situation | Behaviour |
 |---|---|
 | Cache down | Each process queries the database once per TTL and keeps serving. A warning is logged. |
+| Cache back after an outage | Every process that saw the outage replaces the version stamp, so a change made meanwhile is not hidden by an old snapshot. If no process touched the cache during the outage except a command that has exited, run `dials.refresh()`. |
 | Database down | The last known good snapshot is kept and retried after the TTL. A process with no snapshot yet serves defaults. |
 | Table not migrated yet | Defaults are served; the query failure is contained in a savepoint so it never aborts the caller's transaction. |
 | A stored value the code cannot read | Default used, error logged, shown as *Unreadable* in the admin. |
