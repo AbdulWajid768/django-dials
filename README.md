@@ -22,7 +22,7 @@ BillingDials.trial_days  # 30 in prod, typed as int, no query
 dials.set('billing.trial_days', 21, user=request.user, reason='Holiday promo')
 ```
 
-> Status: pre-alpha (0.1.0.dev0). The API may still change before 0.1.
+> Status: alpha. The API may still change before 1.0.
 
 ## Features
 
@@ -47,26 +47,26 @@ pip install "django-dials[encryption]"
 ```
 
 Add `'django_dials'` to `INSTALLED_APPS`, run `migrate`, create a `dials.py` in an app. The full walkthrough is in
-[Getting started](docs/getting-started.md).
+[Getting started](https://github.com/AbdulWajid768/django-dials/blob/main/docs/getting-started.md).
 
 ## Documentation
 
 | | |
 |---|---|
-| [Getting started](docs/getting-started.md) | install, configure, first group |
-| [Defining dials](docs/defining-dials.md) | types, options, groups, validation, custom types |
-| [Reading and writing](docs/reading-and-writing.md) | Python API, signals, templates, async, errors |
-| [The admin](docs/admin.md) | what staff see, permissions |
-| [Environments](docs/environments.md) | local / stage / prod, locks, promotion |
-| [Encryption](docs/encryption.md) | keys, rotation, threat model |
-| [Caching and consistency](docs/caching.md) | what a read costs, failure modes, tuning |
-| [Command line](docs/cli.md) | every `manage.py dials` command |
-| [Testing](docs/testing.md) | `override_dials` |
-| [Migrating from django-constance](docs/migrating-from-constance.md) | generator, importer, drop-in `config` |
-| [Settings reference](docs/settings.md) | `DIALS_*` settings, system checks, models |
+| [Getting started](https://github.com/AbdulWajid768/django-dials/blob/main/docs/getting-started.md) | install, configure, first group |
+| [Defining dials](https://github.com/AbdulWajid768/django-dials/blob/main/docs/defining-dials.md) | types, options, groups, validation, custom types |
+| [Reading and writing](https://github.com/AbdulWajid768/django-dials/blob/main/docs/reading-and-writing.md) | Python API, signals, templates, async, errors |
+| [The admin](https://github.com/AbdulWajid768/django-dials/blob/main/docs/admin.md) | what staff see, permissions |
+| [Environments](https://github.com/AbdulWajid768/django-dials/blob/main/docs/environments.md) | local / stage / prod, locks, promotion |
+| [Encryption](https://github.com/AbdulWajid768/django-dials/blob/main/docs/encryption.md) | keys, rotation, threat model |
+| [Caching and consistency](https://github.com/AbdulWajid768/django-dials/blob/main/docs/caching.md) | what a read costs, failure modes, tuning |
+| [Command line](https://github.com/AbdulWajid768/django-dials/blob/main/docs/cli.md) | every `manage.py dials` command |
+| [Testing](https://github.com/AbdulWajid768/django-dials/blob/main/docs/testing.md) | `override_dials` |
+| [Migrating from django-constance](https://github.com/AbdulWajid768/django-dials/blob/main/docs/migrating-from-constance.md) | generator, importer, drop-in `config` |
+| [Settings reference](https://github.com/AbdulWajid768/django-dials/blob/main/docs/settings.md) | `DIALS_*` settings, system checks, models |
 
-[FEATURES.md](FEATURES.md) holds the research behind the design, a comparison with the other packages, and the
-roadmap. [CHANGELOG.md](CHANGELOG.md) lists changes.
+[FEATURES.md](https://github.com/AbdulWajid768/django-dials/blob/main/FEATURES.md) holds the research behind the design, a comparison with the other packages, and the
+roadmap. [CHANGELOG.md](https://github.com/AbdulWajid768/django-dials/blob/main/CHANGELOG.md) lists changes.
 
 ## Compared with django-constance
 
@@ -82,7 +82,7 @@ roadmap. [CHANGELOG.md](CHANGELOG.md) lists changes.
 | Secrets | No encryption | Fernet at rest, key rotation, masked everywhere |
 | Validation | Per field | Per dial, plus cross-dial `clean()` |
 
-Moving over takes three commands: [Migrating from django-constance](docs/migrating-from-constance.md).
+Moving over takes three commands: [Migrating from django-constance](https://github.com/AbdulWajid768/django-dials/blob/main/docs/migrating-from-constance.md).
 
 ## Development
 

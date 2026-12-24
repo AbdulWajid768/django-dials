@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0.dev0 (unreleased)
+## 0.1.0 (2026-12-24)
 
 - Migration from django-constance: `manage.py dials from-constance` generates a `dials.py` from `CONSTANCE_CONFIG`
   (groups from `CONSTANCE_CONFIG_FIELDSETS`, types from defaults and `CONSTANCE_ADDITIONAL_FIELDS`);

@@ -1,0 +1,73 @@
+name: release
+
+# Push a tag such as v0.1.0 to publish that version to PyPI, through PyPI
+# trusted publishing: no API token is stored in the repository.
+
+on:
+  push:
+    tags: ["v*"]
+
+# Least privilege: jobs only read the repository unless they ask for more.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install build twine hatchling
+      - name: Tag matches the package version
+        run: |
+          version=$(hatchling version)
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match version ${version}"
+            exit 1
+          fi
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  smoke-test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { python: "3.10", django: "4.2" }
+          - { python: "3.14", django: "6.1" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Run the tests against the built wheel, not the source tree
+        run: |
+          pip install "Django~=${{ matrix.django }}.0" "$(ls dist/*.whl)[dev]"
+          mv src src.unused
+          pytest -q -p no:cacheprovider -o pythonpath=.
+
+  pypi:
+    needs: smoke-test
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/django-dials/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
