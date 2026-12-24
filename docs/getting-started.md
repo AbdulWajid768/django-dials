@@ -9,7 +9,8 @@ pip install "django-dials[encryption]"
 The `encryption` extra pulls in `cryptography`, needed for `SecretDial` and `encrypted=True`. Leave it out if you
 will never store secrets.
 
-Requires Python 3.10+ and Django 4.2 to 6.0; the test suite runs on Python 3.11 and 3.12 with Django 4.2 and 6.0.
+Requires Python 3.10+ and Django 4.2+. CI runs the test suite on Django 4.2, 5.1, 5.2, 6.0 and 6.1, with Python versions
+from 3.10 to 3.14.
 Any database Django supports works.
 
 ## 2. Configure
