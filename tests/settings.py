@@ -1,3 +1,5 @@
+import os
+
 SECRET_KEY = 'tests-not-secret'
 DEBUG = True
 USE_TZ = True
@@ -20,6 +22,13 @@ MIDDLEWARE = [
 ROOT_URLCONF = 'tests.urls'
 DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}}
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
+# Optional real services. Host, port, user and password come from libpq's own PG* variables.
+if os.environ.get('TEST_POSTGRES_DB'):
+    DATABASES = {'default': {'ENGINE': 'django.db.backends.postgresql', 'NAME': os.environ['TEST_POSTGRES_DB']}}
+if os.environ.get('TEST_REDIS_URL'):  # the tests flush this Redis database
+    CACHES = {
+        'default': {'BACKEND': 'django.core.cache.backends.redis.RedisCache', 'LOCATION': os.environ['TEST_REDIS_URL']}
+    }
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
